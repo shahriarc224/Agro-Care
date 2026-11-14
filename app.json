@@ -1,0 +1,38 @@
+{
+  "expo": {
+    "name": "AgroCare",
+    "slug": "agro-care",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Take a leaf photo to check for crop disease.",
+        "NSPhotoLibraryUsageDescription": "Choose a leaf photo to check for crop disease.",
+        "NSLocalNetworkUsageDescription": "Connect to your laptop-hosted crop disease model.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      }
+    },
+    "android": {
+      "usesCleartextTraffic": true,
+      "permissions": ["CAMERA", "INTERNET"],
+      "adaptiveIcon": {
+        "backgroundColor": "#EAF3E9"
+      }
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose a leaf photo to check for crop disease.",
+          "cameraPermission": "Take a leaf photo to check for crop disease.",
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}
