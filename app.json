@@ -13,13 +13,17 @@
         "NSPhotoLibraryUsageDescription": "Choose a leaf photo to check for crop disease.",
         "NSLocalNetworkUsageDescription": "Connect to your laptop-hosted crop disease model.",
         "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
           "NSAllowsLocalNetworking": true
         }
       }
     },
     "android": {
       "usesCleartextTraffic": true,
-      "permissions": ["CAMERA", "INTERNET"],
+      "permissions": [
+        "CAMERA",
+        "INTERNET"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#EAF3E9"
       }
@@ -31,6 +35,14 @@
           "photosPermission": "Choose a leaf photo to check for crop disease.",
           "cameraPermission": "Take a leaf photo to check for crop disease.",
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true
+          }
         }
       ]
     ]

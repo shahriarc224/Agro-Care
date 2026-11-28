@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { StatusBar } from 'expo-status-bar';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -18,136 +18,110 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import {
+  API_BASE_URL,
+  checkServer,
+  predictLeaf,
+  setApiBaseUrl,
+  type PredictionResponse,
+} from './src/api/client';
 
-type LeafImage = { uri: string; name: string; mimeType: string };
-type Prediction = {
-  disease: string;
-  confidence?: number;
-  explanation?: string;
-  heatmap?: string;
-};
+type LeafImage = { uri: string };
+type Prediction = PredictionResponse;
 
 const GREEN = '#276749';
-const DEFAULT_SERVER = 'http://192.168.1.100:8000';
-
-function normalizePrediction(data: Record<string, unknown>): Prediction {
-  const rawConfidence = data.confidence ?? data.probability;
-  let confidence = typeof rawConfidence === 'number' ? rawConfidence : undefined;
-  if (confidence !== undefined && confidence > 1) confidence /= 100;
-  const heatmap = data.heatmap ?? data.heatmap_url ?? data.heatmap_base64 ?? data.explanation_image;
-  return {
-    disease: String(data.disease ?? data.prediction ?? data.class ?? data.label ?? ''),
-    confidence,
-    explanation: data.explanation == null
-      ? data.reason == null ? undefined : String(data.reason)
-      : String(data.explanation),
-    heatmap: heatmap == null ? undefined : String(heatmap),
-  };
-}
 
 export default function App() {
-  const [serverUrl, setServerUrl] = useState(DEFAULT_SERVER);
-  const [endpoint, setEndpoint] = useState('/predict');
-  const [draftUrl, setDraftUrl] = useState(DEFAULT_SERVER);
-  const [draftEndpoint, setDraftEndpoint] = useState('/predict');
+  const [serverUrl, setServerUrl] = useState(API_BASE_URL);
+  const [draftUrl, setDraftUrl] = useState(API_BASE_URL);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [image, setImage] = useState<LeafImage | null>(null);
   const [prediction, setPrediction] = useState<Prediction | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [serverConnected, setServerConnected] = useState<boolean | null>(null);
+  const [checkingServer, setCheckingServer] = useState(false);
+  const requestId = useRef(0);
 
   useEffect(() => {
-    AsyncStorage.multiGet(['server_url', 'prediction_endpoint']).then((values) => {
-      const savedUrl = values[0][1];
-      const savedEndpoint = values[1][1];
-      if (savedUrl) setServerUrl(savedUrl);
-      if (savedEndpoint) setEndpoint(savedEndpoint);
-    }).catch(() => undefined);
+    let active = true;
+    AsyncStorage.getItem('server_url').then((savedUrl) => {
+      const initialUrl = savedUrl || API_BASE_URL;
+      setApiBaseUrl(initialUrl);
+      if (active) {
+        setServerUrl(initialUrl);
+        void refreshServerStatus();
+      }
+    }).catch(() => {
+      if (active) void refreshServerStatus();
+    });
+    return () => { active = false; };
   }, []);
+
+  const refreshServerStatus = async () => {
+    setCheckingServer(true);
+    const connected = await checkServer();
+    setServerConnected(connected);
+    setCheckingServer(false);
+  };
 
   const openSettings = () => {
     setDraftUrl(serverUrl);
-    setDraftEndpoint(endpoint);
     setSettingsOpen(true);
   };
 
   const saveSettings = async () => {
     const nextUrl = draftUrl.trim().replace(/\/+$/, '');
-    const nextEndpoint = draftEndpoint.trim().startsWith('/')
-      ? draftEndpoint.trim()
-      : `/${draftEndpoint.trim() || 'predict'}`;
     if (!/^https?:\/\//i.test(nextUrl)) {
       Alert.alert('Check the address', 'Include http:// or https:// in the server address.');
       return;
     }
-    await AsyncStorage.multiSet([
-      ['server_url', nextUrl],
-      ['prediction_endpoint', nextEndpoint],
-    ]);
+    await AsyncStorage.setItem('server_url', nextUrl);
+    setApiBaseUrl(nextUrl);
     setServerUrl(nextUrl);
-    setEndpoint(nextEndpoint);
     setSettingsOpen(false);
+    void refreshServerStatus();
   };
 
   const chooseImage = async (source: 'camera' | 'library') => {
-    if (source === 'camera') {
-      const permission = await ImagePicker.requestCameraPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Camera access needed', 'Allow camera access to take a leaf photo.');
-        return;
+    try {
+      if (source === 'camera') {
+        const permission = await ImagePicker.requestCameraPermissionsAsync();
+        if (!permission.granted) {
+          Alert.alert('Camera access needed', 'Allow camera access to take a leaf photo.');
+          return;
+        }
       }
+      const result = source === 'camera'
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      requestId.current += 1;
+      setLoading(false);
+      setImage({ uri: asset.uri });
+      setPrediction(null);
+      setError(null);
+    } catch {
+      Alert.alert('Could not open photos', 'Check camera or photo access in your device settings and try again.');
     }
-    const result = source === 'camera'
-      ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.9 })
-      : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
-    if (result.canceled || !result.assets[0]) return;
-    const asset = result.assets[0];
-    setImage({
-      uri: asset.uri,
-      name: asset.fileName ?? `leaf-${Date.now()}.jpg`,
-      mimeType: asset.mimeType ?? 'image/jpeg',
-    });
-    setPrediction(null);
-    setError(null);
   };
 
   const analyzeLeaf = async () => {
     if (!image || loading) return;
+    const activeRequest = ++requestId.current;
     setLoading(true);
     setError(null);
     setPrediction(null);
     try {
-      const form = new FormData();
-      form.append('file', {
-        uri: image.uri,
-        name: image.name,
-        type: image.mimeType,
-      } as unknown as Blob);
-      const response = await fetch(`${serverUrl}${endpoint}`, {
-        method: 'POST',
-        body: form,
-        headers: { Accept: 'application/json' },
-      });
-      const body = await response.json();
-      if (!response.ok) {
-        const detail = typeof body === 'object' && body
-          ? (body.detail ?? body.error)
-          : null;
-        throw new Error(String(detail ?? `Server returned ${response.status}.`));
-      }
-      if (typeof body !== 'object' || body === null) {
-        throw new Error('The model server returned an unexpected response.');
-      }
-      const result = normalizePrediction(body as Record<string, unknown>);
-      if (!result.disease) {
-        throw new Error('Response is missing a disease, prediction, class, or label field.');
-      }
-      setPrediction(result);
+      const result = await predictLeaf(image.uri);
+      if (activeRequest === requestId.current) setPrediction(result);
     } catch (cause) {
-      const details = cause instanceof Error ? cause.message : 'Unknown network error.';
-      setError(`Could not reach the model server. Check that your phone and laptop are on the same Wi-Fi and the address is correct. ${details}`);
+      if (activeRequest === requestId.current) {
+        setError(cause instanceof Error ? cause.message : 'Could not analyze this photo. Please try again.');
+      }
     } finally {
-      setLoading(false);
+      if (activeRequest === requestId.current) setLoading(false);
     }
   };
 
@@ -192,6 +166,8 @@ export default function App() {
             <Pressable
               style={[styles.outlineButton, styles.rejectButton, !image && styles.rejectButtonDisabled]}
               onPress={() => {
+                requestId.current += 1;
+                setLoading(false);
                 setImage(null);
                 setPrediction(null);
                 setError(null);
@@ -221,8 +197,13 @@ export default function App() {
 
         <View style={styles.connection}>
           <Text style={styles.connectionIcon}>⌁</Text>
-          <Text style={styles.connectionLabel}>Local model</Text>
+          <Text style={styles.connectionLabel}>
+            {checkingServer ? 'Checking…' : serverConnected === true ? 'Server connected' : serverConnected === false ? 'Not connected' : 'Server'}
+          </Text>
           <Text style={styles.connectionUrl} numberOfLines={1}>{serverUrl}</Text>
+          <Pressable onPress={() => void refreshServerStatus()} disabled={checkingServer} accessibilityRole="button" accessibilityLabel="Retry server connection">
+            <Text style={styles.connectionRetry}>{checkingServer ? '…' : 'Retry'}</Text>
+          </Pressable>
         </View>
       </ScrollView>
 
@@ -236,8 +217,8 @@ export default function App() {
             <Text style={styles.fieldLabel}>SERVER ADDRESS</Text>
             <TextInput value={draftUrl} onChangeText={setDraftUrl} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="http://192.168.1.10:8000" style={styles.input} />
             <Text style={[styles.fieldLabel, styles.endpointLabel]}>PREDICTION ENDPOINT</Text>
-            <TextInput value={draftEndpoint} onChangeText={setDraftEndpoint} autoCapitalize="none" autoCorrect={false} placeholder="/predict" style={styles.input} />
-            <Text style={styles.fieldHint}>Use your laptop’s local IP address. Phone and laptop must share Wi-Fi.</Text>
+            <TextInput value="/predict" editable={false} style={styles.input} />
+            <Text style={styles.fieldHint}>Use the Phone URL printed by the server. Phone and laptop must share Wi-Fi.</Text>
             <Pressable style={styles.saveButton} onPress={saveSettings}><Text style={styles.saveText}>Save connection</Text></Pressable>
           </View>
         </KeyboardAvoidingView>
@@ -247,28 +228,18 @@ export default function App() {
 }
 
 function PredictionCard({ prediction, serverUrl }: { prediction: Prediction; serverUrl: string }) {
-  const confidence = prediction.confidence == null
-    ? null
-    : Math.max(0, Math.min(1, prediction.confidence > 1 ? prediction.confidence / 100 : prediction.confidence));
-  const heatmap = prediction.heatmap;
-  const heatmapUri = heatmap?.startsWith('http')
-    ? heatmap
-    : heatmap?.startsWith('/')
-      ? `${serverUrl}${heatmap}`
-      : heatmap
-        ? heatmap.startsWith('data:image') ? heatmap : `data:image/png;base64,${heatmap}`
-        : null;
+  const confidence = Math.max(0, Math.min(1, prediction.confidence));
+  const heatmapUri = prediction.heatmap;
   return (
     <View style={styles.resultCard}>
       <View style={styles.sectionLabel}><Text style={styles.sectionIcon}>⌖</Text><Text style={styles.sectionText}>PREDICTION</Text></View>
-      <Text style={styles.disease}>{prediction.disease}</Text>
-      {confidence !== null ? <>
-        <View style={styles.confidenceRow}><Text style={styles.confidenceLabel}>Model confidence</Text><Text style={styles.confidenceValue}>{Math.round(confidence * 100)}%</Text></View>
-        <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${confidence * 100}%` }]} /></View>
-      </> : null}
+      <Text style={styles.disease}>{prediction.display_name}</Text>
+      <View style={styles.confidenceRow}><Text style={styles.confidenceLabel}>Model confidence</Text><Text style={styles.confidenceValue}>{Math.round(confidence * 100)}%</Text></View>
+      <View style={styles.progressTrack}><View style={[styles.progressFill, { width: `${confidence * 100}%` }]} /></View>
+      {prediction.low_confidence ? <Text style={styles.lowConfidence}>Low confidence - try a clearer, closer photo of a single leaf.</Text> : null}
       <View style={styles.divider} />
       <View style={styles.sectionLabel}><Text style={styles.sectionIcon}>◎</Text><Text style={styles.sectionText}>WHY THIS RESULT</Text></View>
-      <Text style={styles.explanation}>{prediction.explanation || 'The model did not return a written explanation. The heatmap highlights the leaf areas that influenced its prediction.'}</Text>
+      <Text style={styles.explanation}>{prediction.explanation}</Text>
       {heatmapUri ? <>
         <Image source={{ uri: heatmapUri }} style={styles.heatmap} resizeMode="cover" onError={() => undefined} />
         <Text style={styles.heatmapCaption}>Model attention heatmap</Text>
@@ -318,6 +289,7 @@ const styles = StyleSheet.create({
   connectionIcon: { color: '#52715A', fontSize: 20 },
   connectionLabel: { color: '#506057', fontWeight: '700', fontSize: 12 },
   connectionUrl: { flex: 1, textAlign: 'right', color: '#718078', fontSize: 11 },
+  connectionRetry: { color: GREEN, fontSize: 11, fontWeight: '800', paddingLeft: 6 },
   resultCard: { marginTop: 20, borderRadius: 20, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E6EBE4', padding: 18 },
   sectionLabel: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   sectionIcon: { color: '#4E825B', fontSize: 17 },
@@ -328,6 +300,7 @@ const styles = StyleSheet.create({
   confidenceValue: { color: '#34493A', fontWeight: '800', fontSize: 13 },
   progressTrack: { height: 7, borderRadius: 10, backgroundColor: '#EAF0E9', marginTop: 7, overflow: 'hidden' },
   progressFill: { height: 7, borderRadius: 10, backgroundColor: '#4E9B68' },
+  lowConfidence: { marginTop: 10, color: '#8A5631', fontSize: 12, lineHeight: 18 },
   divider: { height: 1, backgroundColor: '#EDF0EB', marginVertical: 18 },
   explanation: { marginTop: 9, fontSize: 13, lineHeight: 20, color: '#58675E' },
   heatmap: { height: 190, width: '100%', borderRadius: 14, marginTop: 15, backgroundColor: '#EFF2ED' },
