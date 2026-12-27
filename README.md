@@ -19,17 +19,19 @@ AgroCare checks `GET /health` and sends a `POST /predict` multipart request with
 
 ```json
 {
-  "label": "Tomato___Late_blight",
+  "label": "Tomato_Late_blight",
   "display_name": "Tomato - Late blight",
-  "confidence": 0.94,
+  "confidence": 0.93,
   "low_confidence": false,
-  "top_k": [{"label": "Tomato___Late_blight", "confidence": 0.94}],
+  "top_k": [{"label": "Tomato_Late_blight", "confidence": 0.93}],
   "heatmap": null,
-  "explanation": "Stub response. Real model not connected yet.",
-  "inference_ms": 0
+  "explanation": "DenseNet121 prediction. Grad-CAM explanation is not connected yet.",
+  "inference_ms": 120
 }
 ```
 
-The app shows `display_name`, confidence, explanation, and the heatmap when the server returns a data URI. Errors use the server's `detail` message.
+The server runs DenseNet121 on the CPU and maps outputs using `crop-disease-app/server/weights/densenet121_class_names.json`. The classifier confidence threshold is currently `0.70`. Its training/validation accuracy may not predict accuracy on field photos, and the model always selects one of its 10 tomato classes—even for a non-tomato or non-leaf photo. Test real phone photos before relying on results. Grad-CAM is not connected yet, so `heatmap` is currently `null`.
+
+The app shows `display_name`, confidence, explanation, and a heatmap if the server later returns a data URI. Errors use the server's `detail` message.
 
 The server address is saved on the device. The leaf image is sent only to that configured server.

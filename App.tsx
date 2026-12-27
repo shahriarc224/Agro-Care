@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { StatusBar } from 'expo-status-bar';
+import { processLeafImage } from './src/images/removeBackground';
+import { pickAndProcessPhoto } from './src/images/pickPhoto';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -23,7 +25,6 @@ import {
   checkServer,
   predictLeaf,
   setApiBaseUrl,
-  validateLeafImage,
   type PredictionResponse,
 } from './src/api/client';
 
@@ -45,6 +46,8 @@ export default function App() {
   const [serverConnected, setServerConnected] = useState<boolean | null>(null);
   const [checkingServer, setCheckingServer] = useState(false);
   const requestId = useRef(0);
+  const busy = useRef(false);
+  const [originalUri, setOriginalUri] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -86,7 +89,27 @@ export default function App() {
     void refreshServerStatus();
   };
 
+  // Both pickers go through the same local processing path. No original
+  // photo is sent to the server, including for validation.
+  const processPhoto = async (uri: string) => {
+    setCheckingPhoto(true);
+    setImage(null);
+    setPrediction(null);
+    setError(null);
+    setPhotoError(null);
+    try {
+      const processedUri = await processLeafImage(uri);
+      setImage({ uri: processedUri });
+    } catch (cause) {
+      setPhotoError(cause instanceof Error ? cause.message : 'Background removal failed. Please retry.');
+    } finally {
+      setCheckingPhoto(false);
+    }
+  };
+
   const chooseImage = async (source: 'camera' | 'library') => {
+    if (busy.current) return;
+    busy.current = true;
     try {
       if (source === 'camera') {
         const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -95,35 +118,33 @@ export default function App() {
           return;
         }
       }
-      const result = source === 'camera'
-        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 })
-        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 });
-      if (result.canceled || !result.assets[0]) return;
-      const asset = result.assets[0];
-      const activeRequest = ++requestId.current;
-      setLoading(false);
-      setImage(null);
-      setPrediction(null);
-      setError(null);
-      setPhotoError(null);
-      setCheckingPhoto(true);
-      try {
-        await validateLeafImage(asset.uri);
-        if (activeRequest === requestId.current) setImage({ uri: asset.uri });
-      } catch (cause) {
-        if (activeRequest === requestId.current) {
-          setPhotoError(cause instanceof Error ? cause.message : 'Could not check the photo. Please try again.');
-        }
-      } finally {
-        if (activeRequest === requestId.current) setCheckingPhoto(false);
-      }
+      await pickAndProcessPhoto(source, {
+        camera: () => ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 }),
+        library: () => ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7 }),
+      }, async (uri) => {
+        setOriginalUri(uri);
+        await processPhoto(uri);
+      });
     } catch {
       Alert.alert('Could not open photos', 'Check camera or photo access in your device settings and try again.');
+    } finally {
+      busy.current = false;
+    }
+  };
+
+  const retryProcessing = async () => {
+    if (!originalUri || busy.current) return;
+    busy.current = true;
+    try {
+      await processPhoto(originalUri);
+    } finally {
+      busy.current = false;
     }
   };
 
   const analyzeLeaf = async () => {
-    if (!image || loading) return;
+    if (!image || busy.current) return;
+    busy.current = true;
     const activeRequest = ++requestId.current;
     setLoading(true);
     setError(null);
@@ -136,6 +157,7 @@ export default function App() {
         setError(cause instanceof Error ? cause.message : 'Could not analyze this photo. Please try again.');
       }
     } finally {
+      busy.current = false;
       if (activeRequest === requestId.current) setLoading(false);
     }
   };
@@ -161,35 +183,36 @@ export default function App() {
 
         <View style={styles.imageCard}>
           {image ? (
-            <ImageBackground source={{ uri: image.uri }} style={styles.imagePreview} imageStyle={styles.previewImage}>
-              <View style={styles.photoTag}><Text style={styles.photoTagText}>LEAF PHOTO</Text></View>
+            <ImageBackground source={{ uri: image.uri }} style={styles.imagePreview} imageStyle={styles.previewImage} resizeMode="contain">
+              <View style={styles.photoTag}><Text style={styles.photoTagText}>PROCESSED PREVIEW</Text></View>
             </ImageBackground>
           ) : (
             <View style={styles.imageEmpty}>
               <View style={styles.illustrationCircle}><Text style={styles.illustrationLeaf}>❧</Text></View>
-              <Text style={styles.emptyTitle}>{checkingPhoto ? 'Checking photo sharpness…' : 'Add a clear photo of one leaf'}</Text>
+              <Text style={styles.emptyTitle}>{checkingPhoto ? 'Removing background…' : 'Add a clear photo of one leaf'}</Text>
               <Text style={styles.emptySubtitle}>Keep the leaf centered and in focus</Text>
             </View>
           )}
           <View style={styles.imageActions}>
-            <Pressable style={styles.outlineButton} onPress={() => chooseImage('camera')} accessibilityRole="button">
+            <Pressable style={styles.outlineButton} onPress={() => chooseImage('camera')} disabled={checkingPhoto || loading} accessibilityRole="button">
               <Text style={styles.buttonGlyph}>◉</Text><Text style={styles.outlineText}>Take photo</Text>
             </Pressable>
-            <Pressable style={styles.outlineButton} onPress={() => chooseImage('library')} accessibilityRole="button">
+            <Pressable style={styles.outlineButton} onPress={() => chooseImage('library')} disabled={checkingPhoto || loading} accessibilityRole="button">
               <Text style={styles.buttonGlyph}>▧</Text><Text style={styles.outlineText}>Upload</Text>
             </Pressable>
             <Pressable
-              style={[styles.outlineButton, styles.rejectButton, !image && styles.rejectButtonDisabled]}
+              style={[styles.outlineButton, styles.rejectButton, !image && !photoError && styles.rejectButtonDisabled]}
               onPress={() => {
                 requestId.current += 1;
                 setLoading(false);
                 setImage(null);
+                setOriginalUri(null);
                 setPrediction(null);
                 setError(null);
                 setPhotoError(null);
                 setCheckingPhoto(false);
               }}
-              disabled={!image}
+              disabled={loading || checkingPhoto || (!image && !photoError)}
               accessibilityRole="button"
               accessibilityLabel="Reject photo"
             >
@@ -199,9 +222,18 @@ export default function App() {
           </View>
         </View>
 
+        {checkingPhoto ? (
+          <View style={styles.processingRow}>
+            <ActivityIndicator color={GREEN} />
+            <Text style={styles.emptySubtitle}>Removing background on device…</Text>
+          </View>
+        ) : null}
         {photoError ? (
           <View style={styles.photoErrorCard} accessibilityRole="alert" accessibilityLiveRegion="polite">
             <Text style={styles.photoErrorText}>{photoError}</Text>
+            <Pressable onPress={() => void retryProcessing()} accessibilityRole="button">
+              <Text style={styles.connectionRetry}>Retry background removal</Text>
+            </Pressable>
           </View>
         ) : null}
 
@@ -212,7 +244,7 @@ export default function App() {
           accessibilityRole="button"
         >
           {loading ? <ActivityIndicator color="#fff" /> : <Text style={styles.sparkle}>✦</Text>}
-          <Text style={styles.analyzeText}>{loading ? 'Analyzing leaf…' : 'Analyze leaf'}</Text>
+          <Text style={styles.analyzeText}>{loading ? 'Uploading and analyzing…' : 'Confirm & analyze'}</Text>
         </Pressable>
 
         {error ? <View style={styles.errorCard}><Text style={styles.errorIcon}>!</Text><Text style={styles.errorText}>{error}</Text></View> : null}
@@ -291,8 +323,8 @@ const styles = StyleSheet.create({
   illustrationLeaf: { fontSize: 45, color: '#5C8B64', lineHeight: 54 },
   emptyTitle: { color: '#42574A', fontSize: 14, fontWeight: '700' },
   emptySubtitle: { color: '#7A877D', fontSize: 12, marginTop: 5 },
-  imagePreview: { height: 228, justifyContent: 'flex-start', alignItems: 'flex-end' },
-  previewImage: { resizeMode: 'cover' },
+  imagePreview: { height: 228, backgroundColor: '#E3E9E1', justifyContent: 'flex-start', alignItems: 'flex-end' },
+  previewImage: { resizeMode: 'contain' },
   photoTag: { alignSelf: 'flex-end', backgroundColor: 'rgba(24,45,31,0.78)', borderRadius: 8, margin: 12, paddingHorizontal: 10, paddingVertical: 6 },
   photoTagText: { color: 'white', fontWeight: '800', fontSize: 9, letterSpacing: 1 },
   imageActions: { padding: 12, flexDirection: 'row', gap: 7 },
@@ -334,6 +366,7 @@ const styles = StyleSheet.create({
   errorCard: { marginTop: 18, borderRadius: 16, padding: 15, backgroundColor: '#FFF2EF', flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   errorIcon: { width: 21, height: 21, textAlign: 'center', overflow: 'hidden', borderRadius: 11, backgroundColor: '#F8DED7', color: '#B54735', fontWeight: '800' },
   errorText: { flex: 1, color: '#783B30', fontSize: 12, lineHeight: 18 },
+  processingRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
   photoErrorCard: { marginTop: 8, paddingHorizontal: 14, paddingVertical: 10, borderRadius: 12, backgroundColor: '#FFF0EE' },
   photoErrorText: { color: '#B42318', fontSize: 14, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(24,39,28,0.42)', justifyContent: 'center', padding: 20 },

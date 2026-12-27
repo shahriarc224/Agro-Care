@@ -1,71 +1,48 @@
-"""API tests using FastAPI's in-process test client."""
-
+"""API tests with a fake classifier so no model inference is needed."""
 from io import BytesIO
 
-import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from app.main import app
-from app.model import get_classifier
+import app.main as main
 
-client = TestClient(app)
-
-
-class FakeClassifier:
-    def predict(self, image: Image.Image) -> dict:
-        return {
-            "label": "Tomato_healthy",
-            "confidence": 0.95,
-            "top_k": [{"label": "Tomato_healthy", "confidence": 0.95}],
-            "explanation": "Test prediction",
-        }
+client = TestClient(main.app)
 
 
-@pytest.fixture(autouse=True)
-def override_classifier():
-    app.dependency_overrides[get_classifier] = lambda: FakeClassifier()
-    yield
-    app.dependency_overrides.pop(get_classifier, None)
+def test_health():
+    assert client.get("/health").json() == {"status": "ok"}
 
 
-def test_health_returns_ok() -> None:
-    response = client.get("/health")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-
-
-def test_predict_rejects_invalid_image_bytes() -> None:
-    response = client.post(
-        "/predict", files={"file": ("leaf.jpg", b"not an image", "image/jpeg")}
-    )
+def test_invalid_image():
+    response = client.post("/predict", files={"file": ("leaf.png", b"invalid", "image/png")})
     assert response.status_code == 400
-    assert response.json() == {"detail": "Not a valid image"}
+    assert response.json()["detail"] == "Not a valid image"
 
 
-def test_predict_returns_classifier_result_for_valid_image() -> None:
-    image_bytes = BytesIO()
-    image = Image.new("RGB", (512, 512), color="green")
-    draw = ImageDraw.Draw(image)
-    for x in range(0, 512, 16):
-        draw.rectangle((x, 0, x + 7, 511), fill="white")
-    image.save(image_bytes, format="PNG")
-    response = client.post(
-        "/predict",
-        files={"file": ("leaf.png", image_bytes.getvalue(), "image/png")},
-    )
-    assert response.status_code == 200
-    result = response.json()
-    assert {"label", "confidence", "top_k", "explanation"} <= result.keys()
-    assert result["label"] == "Tomato_healthy"
-
-
-def test_blurry_image_is_rejected() -> None:
+def test_transparent_png_reaches_model_as_rgb(monkeypatch):
+    image = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    ImageDraw.Draw(image).rectangle((8, 8, 24, 24), fill=(10, 130, 20, 255))
     data = BytesIO()
-    Image.new("RGB", (512, 512), color="green").save(data, format="PNG")
+    image.save(data, format="PNG")
+    received = []
+
+    def predict(rgb):
+        received.append(rgb)
+        return {"label": "test", "confidence": 0.9, "top_k": [], "explanation": "test"}
+
+    monkeypatch.setattr(main, "predict_image", predict)
+    monkeypatch.setattr(main, "is_blurry", lambda _: False)
+    response = client.post("/predict", files={"file": ("leaf.png", data.getvalue(), "image/png")})
+    assert response.status_code == 200
+    assert received[0].mode == "RGB"
+    assert received[0].getpixel((0, 0)) == (255, 255, 255)
+    assert received[0].getpixel((12, 12)) == (10, 130, 20)
+
+
+def test_blurry_image_is_rejected():
+    data = BytesIO()
+    Image.new("RGB", (512, 512), "green").save(data, format="PNG")
     for endpoint in ("/validate-image", "/predict"):
         response = client.post(endpoint, files={"file": ("leaf.png", data.getvalue(), "image/png")})
         assert response.status_code == 400
         assert response.json()["detail"] == "Blurry image, click again"
-
-

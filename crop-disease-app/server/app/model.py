@@ -1,79 +1,85 @@
-"""EfficientNet-B4 inference using the checkpoint and transforms from the notebook."""
+"""DenseNet121 inference for the trained 10-class tomato model."""
 
-from functools import lru_cache
+import json
+import time
 from pathlib import Path
-from time import perf_counter
 
 import torch
 from PIL import Image
-from torch import nn
-from torchvision import transforms
-from torchvision.models import efficientnet_b4
+from torchvision import models, transforms
 
-CHECKPOINT = Path(__file__).resolve().parent.parent / "models" / "efficientnet_b4_k6_fold3_best.pth"
+WEIGHTS_DIR = Path(__file__).resolve().parent.parent / "weights"
+MODEL_PATH = WEIGHTS_DIR / "best_densenet121.pth"
+CLASS_NAMES_PATH = WEIGHTS_DIR / "densenet121_class_names.json"
 
-# The notebook builds class_to_idx from sorted class directory names.
-CLASS_NAMES = [
-    "Tomato_Bacterial_spot",
-    "Tomato_Early_blight",
-    "Tomato_Late_blight",
-    "Tomato_Leaf_Mold",
-    "Tomato_Septoria_leaf_spot",
-    "Tomato_Spider_mites_Two_spotted_spider_mite",
-    "Tomato_Target_Spot",
-    "Tomato_Tomato_YellowLeaf_Curl_Virus",
-    "Tomato_Tomato_mosaic_virus",
-    "Tomato_healthy",
-]
-DISPLAY_NAMES = [
-    "Bacterial spot", "Early blight", "Late blight", "Leaf mold",
-    "Septoria leaf spot", "Two-spotted spider mite damage", "Target spot",
-    "Tomato yellow leaf curl virus", "Tomato mosaic virus", "Healthy leaf",
-]
-TRANSFORM = transforms.Compose([
-    transforms.Resize((380, 380)),
-    transforms.ToTensor(),
-    transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-])
+with CLASS_NAMES_PATH.open("r", encoding="utf-8") as class_file:
+    CLASS_NAMES = json.load(class_file)
+
+if not isinstance(CLASS_NAMES, list) or len(CLASS_NAMES) != 10:
+    raise ValueError("Expected exactly 10 ordered class names in densenet121_class_names.json")
+
+# Rebuild the same DenseNet121 head used during training, then load its weights.
+model = models.densenet121(weights=None)
+model.classifier = torch.nn.Linear(model.classifier.in_features, len(CLASS_NAMES))
+state_dict = torch.load(MODEL_PATH, map_location="cpu", weights_only=True)
+model.load_state_dict(state_dict)
+model.eval()
+
+# Match validation/test preprocessing: direct resize, RGB, tensor, ImageNet normalization.
+preprocess = transforms.Compose(
+    [
+        transforms.Resize((224, 224)),
+        transforms.ToTensor(),
+        transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225],
+        ),
+    ]
+)
 
 
-class LeafClassifier:
-    def __init__(self, checkpoint: Path = CHECKPOINT):
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model = efficientnet_b4(weights=None)
-        model.classifier[1] = nn.Linear(model.classifier[1].in_features, len(CLASS_NAMES))
-        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
-        model.load_state_dict(state, strict=True)
-        self.model = model.to(self.device).eval()
+def _display_name(class_name: str) -> str:
+    plant, separator, disease = class_name.partition("_")
+    if not separator:
+        return class_name.replace("_", " ")
+    words = disease.split("_")
+    words = [
+        word if any(character.isupper() for character in word[1:]) else word.lower()
+        for word in words
+    ]
+    words[0] = words[0].capitalize()
+    readable_disease = " ".join(words)
+    return f"{plant} - {readable_disease}"
 
-    @torch.inference_mode()
-    def predict(self, image: Image.Image) -> dict:
-        start = perf_counter()
-        tensor = TRANSFORM(image.convert("RGB")).unsqueeze(0).to(self.device)
-        probabilities = self.model(tensor).softmax(dim=1)[0].cpu()
-        values, indices = probabilities.topk(3)
-        index = int(indices[0])
-        confidence = float(values[0])
-        low_confidence = confidence < 0.70
-        return {
-            "label": CLASS_NAMES[index],
-            "display_name": DISPLAY_NAMES[index],
-            "confidence": confidence,
-            "low_confidence": low_confidence,
-            "top_k": [
-                {"label": CLASS_NAMES[int(i)], "confidence": float(v)}
-                for v, i in zip(values, indices)
-            ],
-            "heatmap": None,
-            "explanation": (
-                "The model is uncertain. Try a clearer photo of one tomato leaf."
-                if low_confidence else
-                "This is the model's most likely class. Confirm symptoms before treatment."
-            ),
-            "inference_ms": round((perf_counter() - start) * 1000),
+
+def predict_image(image: Image.Image) -> dict:
+    """Run CPU inference and return the app's prediction fields."""
+    started = time.perf_counter()
+    input_tensor = preprocess(image).unsqueeze(0)
+
+    with torch.no_grad():
+        probabilities = torch.softmax(model(input_tensor), dim=1)[0]
+
+    top_probabilities, top_indices = torch.topk(probabilities, k=3)
+    best_index = int(top_indices[0])
+    confidence = float(top_probabilities[0])
+    top_k = [
+        {
+            "label": CLASS_NAMES[int(index)],
+            "confidence": round(float(probability), 6),
         }
+        for probability, index in zip(top_probabilities, top_indices)
+    ]
+    display_name = _display_name(CLASS_NAMES[best_index])
 
-
-@lru_cache(maxsize=1)
-def get_classifier() -> LeafClassifier:
-    return LeafClassifier()
+    return {
+        "label": CLASS_NAMES[best_index],
+        "display_name": display_name,
+        "confidence": round(confidence, 6),
+        "low_confidence": confidence < 0.70,
+        "top_k": top_k,
+        # Grad-CAM is not connected yet; the app handles a null heatmap.
+        "heatmap": None,
+        "explanation": "DenseNet121 prediction. Grad-CAM explanation is not connected yet.",
+        "inference_ms": round((time.perf_counter() - started) * 1000, 2),
+    }

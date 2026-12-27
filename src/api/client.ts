@@ -71,8 +71,8 @@ async function sendImage(imageUri: string, endpoint: '/validate-image' | '/predi
     // React Native's fetch resolves the local URI into a file upload.
     form.append('file', {
       uri: imageUri,
-      name: 'leaf.jpg',
-      type: 'image/jpeg',
+      name: 'leaf.png',
+      type: 'image/png',
     } as unknown as Blob);
   }
   // Let fetch set the multipart Content-Type and boundary.

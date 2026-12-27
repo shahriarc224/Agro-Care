@@ -1,10 +1,9 @@
-# Tomato leaf classification server
+# Crop disease detection server
 
-The FastAPI server loads models/efficientnet_b4_k6_fold3_best.pth on startup.
-It uses the ten class names and 380 x 380 ImageNet-normalized evaluation
-transform from notebooks/08-kfold-efficientnetb4-k6.ipynb. CUDA is used if
-available; otherwise inference runs on CPU. The model is a single fold
-checkpoint, not an ensemble.
+This server runs the trained 10-class DenseNet121 model on the CPU. The setup below matches the development machine: Linux, Python 3.12.3. On another computer, use its matching venv activation command.
+
+The model loader expects `weights/best_densenet121.pth` and `weights/densenet121_class_names.json`. It loads the checkpoint once when the server starts. Grad-CAM is not connected yet, so `heatmap` is `null`.
+
 
 ## Windows setup
 
@@ -39,3 +38,14 @@ The 0.70 low-confidence threshold is a provisional UI warning. Softmax scores
 are not calibrated probabilities of disease. Field validation is still needed.
 Grad-CAM is not implemented.
 
+
+## Processed photo uploads
+
+The app removes edge-connected background pixels on the phone and asks for
+confirmation before uploading a transparent PNG to /predict. The server
+composites transparent pixels onto white before RGB inference. This changes
+the model's input distribution, so compare predictions against real photos
+before relying on them. Flood fill works best with a uniform background.
+
+The alternative EfficientNet implementation is preserved in
+app/efficientnet_model.py. The active server uses DenseNet121 in app/model.py.
