@@ -167,7 +167,7 @@ export default function App() {
       <StatusBar style="dark" />
       <View style={styles.topBar}>
         <View style={styles.brand}>
-          <View style={styles.brandMark}><Text style={styles.brandLeaf}>✳</Text></View>
+          <Image source={require('./assets/agrocare-logo.png')} style={styles.brandLogo} resizeMode="contain" accessible={false} />
           <Text style={styles.brandName}>AgroCare</Text>
         </View>
         <Pressable onPress={openSettings} style={styles.settingsButton} accessibilityRole="button" accessibilityLabel="Configure model server">
@@ -308,8 +308,7 @@ const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: '#F7F8F4' },
   topBar: { height: 58, paddingHorizontal: 22, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   brand: { flexDirection: 'row', alignItems: 'center', gap: 9 },
-  brandMark: { width: 30, height: 30, borderRadius: 10, backgroundColor: '#E6F0E5', alignItems: 'center', justifyContent: 'center' },
-  brandLeaf: { color: GREEN, fontSize: 21, fontWeight: '700' },
+  brandLogo: { width: 38, height: 38 },
   brandName: { color: '#1E3326', fontSize: 18, fontWeight: '800', letterSpacing: -0.4 },
   settingsButton: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: '#EEF2ED' },
   settingsIcon: { color: '#34513D', fontSize: 25, transform: [{ rotate: '90deg' }] },
