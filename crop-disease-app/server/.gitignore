@@ -1,0 +1,5 @@
+.venv/
+.venv-win/
+__pycache__/
+.pytest_cache/
+models/efficientnet_b4_k6_fold3_best/

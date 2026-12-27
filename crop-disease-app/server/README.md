@@ -1,44 +1,41 @@
-# Crop disease detection stub server
+# Tomato leaf classification server
 
-This is a local networking stub for the mobile app. It validates uploaded images and returns a fixed prediction; no trained model or Grad-CAM is connected yet. The setup below matches the development machine: Linux, Python 3.12.3. On another computer, use its matching venv activation command.
+The FastAPI server loads models/efficientnet_b4_k6_fold3_best.pth on startup.
+It uses the ten class names and 380 x 380 ImageNet-normalized evaluation
+transform from notebooks/08-kfold-efficientnetb4-k6.ipynb. CUDA is used if
+available; otherwise inference runs on CPU. The model is a single fold
+checkpoint, not an ensemble.
 
-## Set up
+## Windows setup
 
-From this `server` directory:
+From this server directory, create a fresh Windows environment. The existing
+.venv was created on Linux and cannot be used on Windows.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-```
+    py -3.13 -m venv .venv-win
+    .\.venv-win\Scripts\python.exe -m pip install --upgrade pip
+    .\.venv-win\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+    .\.venv-win\Scripts\python.exe -m pip install -r requirements.txt
+    .\.venv-win\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
-`requirements.txt` is the `pip freeze` snapshot for the working environment. To refresh it after changing packages, use `python -m pip freeze > requirements.txt`.
+If Python 3.13 is unavailable, use a supported installed Python version and
+substitute its launcher version. The CPU wheel command is for CPU inference.
+You can also run run.bat after setup.
 
-Windows PowerShell activation is `.venv\Scripts\Activate.ps1`; Command Prompt activation is `.venv\Scripts\activate.bat`.
+## Test
 
-## Run
+    .\.venv-win\Scripts\python.exe -m pytest
 
-On macOS/Linux, run `./run.sh`. On Windows, double-click `run.bat` or run it from Command Prompt. Each script activates the virtual environment, prints the laptop's LAN IP and phone URL, then starts Uvicorn on `0.0.0.0:8000`.
+API unit tests use a fake classifier. To verify the real checkpoint, start the
+server and send a leaf photo to POST /predict. GET /health confirms connectivity.
+Use a multipart field named file. The response includes the class, confidence,
+top three classes and inference time.
 
-To find the IP manually, use the `Laptop LAN IP` printed by the script. It is detected with a UDP socket and can change when you join a different Wi-Fi network. Use `http://<ip>:8000/health` on the phone.
+On the phone, enter the laptop LAN URL printed by run.bat in AgroCare settings.
+Both devices must be on the same Wi-Fi for this URL. Allow Python on Windows
+Private networks if prompted. Remote access needs a separately secured HTTPS
+endpoint. The current backend is intended for local testing.
 
-## Firewall
+The 0.70 low-confidence threshold is a provisional UI warning. Softmax scores
+are not calibrated probabilities of disease. Field validation is still needed.
+Grad-CAM is not implemented.
 
-- **Windows:** When Windows Defender Firewall prompts for Python, allow access on **Private networks**. Otherwise, create an inbound TCP rule for port `8000` on the Private profile.
-- **macOS:** In **System Settings → Network → Firewall → Options**, allow incoming connections for Python (or the terminal app running it).
-- **Linux with UFW:** run `sudo ufw allow 8000/tcp`; remove it later with `sudo ufw delete allow 8000/tcp`.
-
-Keep the phone and laptop on the same Wi-Fi. Some guest networks enable client isolation, which prevents devices from reaching one another.
-
-## API
-
-- `GET /health` returns `{"status":"ok"}`.
-- `POST /predict` accepts a multipart field named `file`, limited to 10 MB, verifies and normalizes the image, and returns the stub prediction.
-
-Test from the laptop with a sample image in this directory:
-
-```bash
-curl -F "file=@sample.jpg" http://localhost:8000/predict
-```
-
-Run the API tests from this directory with `pytest`.

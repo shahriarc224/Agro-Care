@@ -1,5 +1,7 @@
 /** API settings and requests for the laptop-hosted FastAPI server. */
 
+import { Platform } from 'react-native';
+
 // Replace with the Phone URL printed by the server on startup.
 export const API_BASE_URL = 'http://192.168.1.23:8000';
 
@@ -56,18 +58,27 @@ export async function checkServer(): Promise<boolean> {
   }
 }
 
-export async function predictLeaf(imageUri: string): Promise<PredictionResponse> {
+async function sendImage(imageUri: string, endpoint: '/validate-image' | '/predict'): Promise<unknown> {
   const form = new FormData();
-  // React Native reads this object as a local file; leave Content-Type unset so
-  // fetch adds the multipart boundary automatically.
-  form.append('file', {
-    uri: imageUri,
-    name: 'leaf.jpg',
-    type: 'image/jpeg',
-  } as unknown as Blob);
+  if (Platform.OS === 'web') {
+    // Browsers require a Blob or File for a multipart upload.
+    const imageResponse = await fetch(imageUri);
+    if (!imageResponse.ok) throw new Error('Could not read the selected photo.');
+    const blob = await imageResponse.blob();
+    const extension = blob.type === 'image/png' ? 'png' : 'jpg';
+    form.append('file', blob, `leaf.${extension}`);
+  } else {
+    // React Native's fetch resolves the local URI into a file upload.
+    form.append('file', {
+      uri: imageUri,
+      name: 'leaf.jpg',
+      type: 'image/jpeg',
+    } as unknown as Blob);
+  }
+  // Let fetch set the multipart Content-Type and boundary.
 
   const { response, body } = await withTimeout(async (signal) => {
-    const response = await fetch(`${activeBaseUrl}/predict`, {
+    const response = await fetch(`${activeBaseUrl}${endpoint}`, {
       method: 'POST',
       headers: { Accept: 'application/json' },
       body: form,
@@ -88,11 +99,26 @@ export async function predictLeaf(imageUri: string): Promise<PredictionResponse>
     const detail = typeof body === 'object' && body !== null && 'detail' in body
       ? (body as { detail?: unknown }).detail
       : null;
-    throw new Error(typeof detail === 'string' ? detail : `Server returned ${response.status}.`);
+    if (typeof detail === 'string') throw new Error(detail);
+    if (response.status === 422) {
+      throw new Error('The server could not read the photo upload. Select the photo again and retry.');
+    }
+    throw new Error(`Server returned ${response.status}.`);
   }
 
   if (typeof body !== 'object' || body === null) {
     throw new Error('The server returned an invalid response.');
   }
-  return body as PredictionResponse;
+  return body;
+}
+
+export async function validateLeafImage(imageUri: string): Promise<void> {
+  const result = await sendImage(imageUri, '/validate-image');
+  if (!(typeof result === 'object' && result !== null && 'valid' in result && result.valid === true)) {
+    throw new Error('The server could not validate the photo. Please try again.');
+  }
+}
+
+export async function predictLeaf(imageUri: string): Promise<PredictionResponse> {
+  return await sendImage(imageUri, '/predict') as PredictionResponse;
 }
